@@ -7,6 +7,14 @@ import {
   pickSpecies, rollWeightKg, biteDelay, hookQuality, startFight, stepFight,
   freshSave, questProgress, claimableQuests, recordCatch, tournamentPoints,
 } from './logic.js';
+import {
+  BOSS_METER_MAX, bossForLocation, bossMeterGain, bossReady, rollBoss,
+  applyBossToFight, bossSpecies, bossBounty,
+} from './boss.js';
+import {
+  LIVEWELL_CAP, dailyPriceMult, marketPrice, addToLivewell,
+  aquariumValue, sellLivewell, hottestCatch,
+} from './market.js';
 
 const W = 1280, H = 720;
 const canvas = document.getElementById('game');
@@ -136,7 +144,7 @@ function launchCast() {
   const metres = Math.max(5, Math.round(castDistance(G.power, save.rod) * (0.55 + 0.45 * angleFactor)));
   const zone = zoneForDistance(metres);
   const targetX = 330 + Math.min(1, metres / 80) * 820;
-  G.cast = { metres, zone, x: 300, y: 300, t: 0, targetX };
+  G.cast = { metres, zone, x: 384, y: 243, t: 0, targetX };
   G.state = 'casting';
   sfx.cast();
 }
@@ -144,16 +152,17 @@ function landCast() {
   const { metres, zone, targetX } = G.cast;
   const r = castRng();
   const ctxPick = { zone, location: save.location, bait: save.bait, phase: phase(), weather: G.weather };
-  const species = pickSpecies(ctxPick, r);
+  const boss = rollBoss(ctxPick, save.bossMeter || 0, r);
+  const species = boss ? bossSpecies(boss) : pickSpecies(ctxPick, r);
   G.bobber = {
-    x: targetX, y: 512, metres, zone,
+    x: targetX, y: 512, metres, zone, boss,
     biteIn: biteDelay(ctxPick, r), nibbleIn: 0.8 + r() * 1.4, dip: 0,
     species, kg: species ? rollWeightKg(species, r) : 0,
   };
   G.state = 'waiting';
   sfx.splash();
   burst(targetX, 512, 16, '#e0f2fe', 130);
-  say(`${metres} m — ${zone} water. Wait for the bite…`, 3);
+  say(boss ? `The water goes still… ${boss.name} is circling!` : `${metres} m — ${zone} water. Wait for the bite…`, 3);
   if (G.mode === 'tournament' && G.tourney) G.tourney.castsLeft -= 1;
 }
 function startBite() {
@@ -175,29 +184,47 @@ function hook() {
   }
   const perfect = quality === 'perfect';
   G.fight = startFight(G.bobber.species, G.bobber.kg, G.bobber.metres, perfect);
+  if (G.bobber.boss) applyBossToFight(G.fight, G.bobber.boss);
   G.fightX = G.bobber.x;
   G.state = 'fight';
   G.bite = null;
-  say(perfect ? 'PERFECT HOOK! +50% coins if you land it!' : 'Hooked! Hold to reel — ease off on surges!', 3.5);
+  say(G.fight.boss ? `${G.fight.boss.name} — ${G.fight.boss.title}! HOLD ON!`
+    : perfect ? 'PERFECT HOOK! +50% coins if you land it!' : 'Hooked! Hold to reel — ease off on surges!', 3.5);
   sfx.plip();
 }
 function resolveFight() {
   const f = G.fight;
   if (f.result === 'caught') {
     const { coins, isNew } = recordCatch(save, f.species, f.kg, { perfect: f.perfect, weather: G.weather });
+    const kept = addToLivewell(save, f.species, f.kg);
+    let bounty = 0;
+    if (f.boss) {
+      bounty = bossBounty(f.boss, f.perfect);
+      save.coins += bounty;
+      save.bossesCaught = (save.bossesCaught || 0) + 1;
+      save.bossMeter = 0;
+    } else {
+      save.bossMeter = Math.min(BOSS_METER_MAX, (save.bossMeter || 0) + bossMeterGain(f.species));
+    }
     let points = 0;
     if (G.mode === 'tournament' && G.tourney) {
       points = tournamentPoints(f.species, f.kg);
       G.tourney.score += points;
     }
-    G.caught = { species: f.species, kg: f.kg, coins, isNew, perfect: f.perfect, points };
+    G.caught = {
+      species: f.species, kg: f.kg, coins, isNew, perfect: f.perfect, points,
+      boss: f.boss || null, bounty, kept: kept.kept,
+      marketValue: marketPrice({ speciesId: f.species.id, kg: f.kg }),
+    };
     G.state = 'caught';
     burst(640, 330, 42, RARITIES[f.species.rarity].color, 260);
     if (f.species.rarity === 4) sfx.legendary(); else sfx.jingle();
     persist();
   } else {
     G.state = 'idle';
-    say(f.result === 'broke' ? 'SNAP! The line broke. Ease off when tension pins red!' : 'It slipped away — keep some tension on the line!', 4);
+    if (f.boss) save.bossMeter = Math.floor((save.bossMeter || 0) / 2);
+    say(f.boss ? `${f.boss.name} escapes into the deep… the meter cools.`
+      : f.result === 'broke' ? 'SNAP! The line broke. Ease off when tension pins red!' : 'It slipped away — keep some tension on the line!', 4);
     sfx.snap();
     G.shake = 0.4;
     afterCastResolved();
@@ -254,8 +281,8 @@ function update(dt) {
     const c = G.cast;
     c.t += dt / 0.85;
     const t = Math.min(1, c.t);
-    c.x = 300 + (c.targetX - 300) * t;
-    c.y = 300 + (512 - 300) * t - Math.sin(t * Math.PI) * 190;
+    c.x = 384 + (c.targetX - 384) * t;
+    c.y = 243 + (512 - 243) * t - Math.sin(t * Math.PI) * 190;
     if (c.t >= 1) landCast();
   } else if (G.state === 'waiting' && G.bobber) {
     const b = G.bobber;
@@ -338,6 +365,7 @@ window.addEventListener('keydown', (ev) => {
   } else if (k === 'j') G.overlay = G.overlay === 'journal' ? null : 'journal';
   else if (k === 'q') G.overlay = G.overlay === 'quests' ? null : 'quests';
   else if (k === 's') G.overlay = G.overlay === 'shop' ? null : 'shop';
+  else if (k === 'a') G.overlay = G.overlay === 'market' ? null : 'market';
   else if (k === 'h') G.overlay = G.overlay === 'help' ? null : 'help';
   else if (k === 'm') { save.muted = !save.muted; persist(); }
   else if (k >= '1' && k <= '5' && G.state === 'idle') { save.bait = BAITS[Number(k) - 1].id; persist(); }
@@ -429,11 +457,41 @@ function drawFish(x, y, size, species, opts = {}) {
   ctx.fill(bodyPath);
   ctx.save();
   ctx.clip(bodyPath);
+  // Gradient body: deep back fading to a bright belly.
+  if (!silhouette) {
+    const grad = ctx.createLinearGradient(0, -Hh * 0.62, 0, Hh * 0.62);
+    grad.addColorStop(0, body);
+    grad.addColorStop(0.55, body);
+    grad.addColorStop(1, belly);
+    ctx.fillStyle = grad;
+    ctx.fillRect(-L * 0.55, -Hh * 0.7, L * 1.1, Hh * 1.4);
+    // Scale rows: overlapping arcs that catch the light.
+    ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+    ctx.lineWidth = Math.max(1.6, L * 0.008);
+    const scaleR = L * 0.052;
+    for (let row = 0; row < 5; row++) {
+      const sy = -Hh * 0.36 + row * Hh * 0.19;
+      for (let col = 0; col < 9; col++) {
+        const sx = -L * 0.34 + col * L * 0.095 + (row % 2) * L * 0.045;
+        ctx.beginPath();
+        ctx.arc(sx, sy, scaleR, Math.PI * 0.12, Math.PI * 0.88);
+        ctx.stroke();
+      }
+    }
+    // Wet sheen along the back.
+    const sheen = ctx.createLinearGradient(0, -Hh * 0.62, 0, -Hh * 0.05);
+    sheen.addColorStop(0, 'rgba(255,255,255,0.5)');
+    sheen.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(-L * 0.55, -Hh * 0.66, L * 1.1, Hh * 0.62);
+  }
   // Belly
   ctx.fillStyle = belly;
+  ctx.globalAlpha = silhouette ? 1 : 0.55;
   ctx.beginPath();
-  ctx.ellipse(-L * 0.02, Hh * 0.42, L * 0.42, Hh * 0.34, 0, 0, Math.PI * 2);
+  ctx.ellipse(-L * 0.02, Hh * 0.46, L * 0.42, Hh * 0.3, 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.globalAlpha = 1;
   if (!silhouette) {
     if (species.pattern === 'stripes') {
       ctx.fillStyle = accent;
@@ -448,7 +506,7 @@ function drawFish(x, y, size, species, opts = {}) {
       ctx.fillStyle = accent;
       const spots = [[-0.3, -0.18, 0.055], [-0.12, 0.05, 0.07], [0.05, -0.22, 0.05], [0.16, 0.12, 0.065], [0.3, -0.1, 0.045], [-0.2, 0.24, 0.04]];
       for (const [sx, sy, sr] of spots) {
-        ctx.beginPath(); ctx.arc(sx * L, sy * Hh * 1.6, sr * L, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(sx * L, sy * Hh * 1.6, Math.min(sr * L, 30), 0, Math.PI * 2); ctx.fill();
       }
     }
     // Gill curve
@@ -529,7 +587,29 @@ function drawScene() {
     ctx.fill();
   }
   ctx.globalAlpha = 1;
-  // Distant islands / mountains
+  // Parallax ranges: far snow peaks, then a nearer pine ridge.
+  ctx.fillStyle = pal.mountain;
+  ctx.globalAlpha = 0.55;
+  ctx.beginPath();
+  ctx.moveTo(0, HORIZON);
+  ctx.lineTo(150, HORIZON - 168); ctx.lineTo(300, HORIZON - 70);
+  ctx.lineTo(520, HORIZON - 205); ctx.lineTo(700, HORIZON - 84);
+  ctx.lineTo(950, HORIZON - 178); ctx.lineTo(1130, HORIZON - 76);
+  ctx.lineTo(1280, HORIZON - 140); ctx.lineTo(1280, HORIZON);
+  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 1;
+  // Snow caps
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  for (const [px, py] of [[150, 168], [520, 205], [950, 178]]) {
+    ctx.beginPath();
+    ctx.moveTo(px - 34, HORIZON - py + 34);
+    ctx.lineTo(px, HORIZON - py);
+    ctx.lineTo(px + 34, HORIZON - py + 34);
+    ctx.lineTo(px + 12, HORIZON - py + 24);
+    ctx.lineTo(px, HORIZON - py + 36);
+    ctx.lineTo(px - 14, HORIZON - py + 22);
+    ctx.closePath(); ctx.fill();
+  }
   ctx.fillStyle = pal.mountain;
   ctx.beginPath();
   ctx.moveTo(0, HORIZON);
@@ -538,12 +618,97 @@ function drawScene() {
   ctx.lineTo(1010, HORIZON - 104); ctx.lineTo(1280, HORIZON - 36);
   ctx.lineTo(1280, HORIZON);
   ctx.closePath(); ctx.fill();
+  // Pine silhouettes on the near ridge
+  ctx.fillStyle = 'rgba(4,24,20,0.85)';
+  const pineRng = makeRng(11);
+  for (let i = 0; i < 26; i++) {
+    const px = 30 + pineRng() * 1220;
+    const ridgeY = HORIZON - 18 - Math.abs(Math.sin(px * 0.004)) * 78;
+    const ph = 26 + pineRng() * 30;
+    ctx.beginPath();
+    ctx.moveTo(px, ridgeY - ph);
+    ctx.lineTo(px - ph * 0.34, ridgeY);
+    ctx.lineTo(px + ph * 0.34, ridgeY);
+    ctx.closePath(); ctx.fill();
+  }
+  // Sailboat drifting on the horizon line
+  const boatX = 880 + Math.sin(t * 0.11) * 46;
+  const boatY = HORIZON - 6 + Math.sin(t * 1.7) * 3;
+  ctx.fillStyle = '#7c2d12';
+  ctx.beginPath();
+  ctx.moveTo(boatX - 58, boatY);
+  ctx.lineTo(boatX + 58, boatY);
+  ctx.lineTo(boatX + 38, boatY + 22);
+  ctx.lineTo(boatX - 38, boatY + 22);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#3f2a14'; ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.moveTo(boatX, boatY); ctx.lineTo(boatX, boatY - 96); ctx.stroke();
+  ctx.fillStyle = '#fff7ed';
+  ctx.beginPath();
+  ctx.moveTo(boatX + 4, boatY - 94);
+  ctx.quadraticCurveTo(boatX + 52, boatY - 52, boatX + 4, boatY - 8);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#fbbf24';
+  ctx.beginPath();
+  ctx.moveTo(boatX - 4, boatY - 84);
+  ctx.quadraticCurveTo(boatX - 40, boatY - 50, boatX - 4, boatY - 10);
+  ctx.closePath(); ctx.fill();
+  // Lighthouse on the far point, beam sweeping at dusk/night
+  const lhX = 1216, lhY = HORIZON - 34;
+  ctx.fillStyle = '#e2e8f0';
+  ctx.beginPath();
+  ctx.moveTo(lhX - 17, lhY); ctx.lineTo(lhX - 11, lhY - 92);
+  ctx.lineTo(lhX + 11, lhY - 92); ctx.lineTo(lhX + 17, lhY);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#e11d48';
+  ctx.fillRect(lhX - 14, lhY - 66, 28, 17);
+  ctx.fillRect(lhX - 12, lhY - 34, 24, 15);
+  rr(lhX - 13, lhY - 112, 26, 22, 5); ctx.fillStyle = '#fbbf24'; ctx.fill();
+  if (phase() === 'night' || phase() === 'dusk' || phase() === 'dawn') {
+    const beamA = Math.sin(t * 0.45) * 0.5;
+    ctx.save();
+    ctx.translate(lhX, lhY - 101);
+    ctx.rotate(beamA);
+    const beam = ctx.createLinearGradient(0, 0, -420, 0);
+    beam.addColorStop(0, 'rgba(251,191,36,0.5)');
+    beam.addColorStop(1, 'rgba(251,191,36,0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(0, 0); ctx.lineTo(-420, -46); ctx.lineTo(-420, 60);
+    ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
   // Water bands
   const waterH = H - HORIZON;
   pal.water.forEach((c, i) => {
     ctx.fillStyle = c;
     ctx.fillRect(0, HORIZON + (waterH / pal.water.length) * i, W, waterH / pal.water.length + 1);
   });
+  // Depth gradient toward the viewer + lantern reflection column
+  const depth = ctx.createLinearGradient(0, HORIZON, 0, H);
+  depth.addColorStop(0, 'rgba(255,255,255,0.14)');
+  depth.addColorStop(0.4, 'rgba(255,255,255,0)');
+  depth.addColorStop(1, 'rgba(1,8,20,0.42)');
+  ctx.fillStyle = depth;
+  ctx.fillRect(0, HORIZON, W, waterH);
+  const reflRng = makeRng(31);
+  for (let i = 0; i < 30; i++) {
+    const ry = HORIZON + 16 + reflRng() * (waterH - 36);
+    const rw = 14 + reflRng() * 40 * (0.5 + (ry - HORIZON) / waterH);
+    ctx.globalAlpha = 0.16 + reflRng() * 0.3;
+    ctx.fillStyle = '#fbbf24';
+    rr(104 - rw / 2 + Math.sin(t * 2.6 + i * 1.7) * 7, ry, rw, 5, 3); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  // Foreground foam lip
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.lineWidth = 6;
+  ctx.beginPath();
+  for (let x = 0; x <= W; x += 32) {
+    const fy = H - 14 + Math.sin(x * 0.02 + t * 2.2) * 5;
+    if (x === 0) ctx.moveTo(x, fy); else ctx.lineTo(x, fy);
+  }
+  ctx.stroke();
   // Sun/moon glitter path
   ctx.fillStyle = pal.orb;
   const glitter = makeRng(99);
@@ -632,9 +797,14 @@ function drawScene() {
 
 function rodTip() {
   const bend = G.state === 'fight' && G.fight ? G.fight.tension / 100 : 0;
-  return { x: 308 + bend * 26, y: 268 + bend * 58 };
+  // Dock art is drawn at 1.28x about y=502; keep the line glued to the tip.
+  return { x: (308 + bend * 26) * 1.28, y: 502 + (268 + bend * 58 - 502) * 1.28 };
 }
 function drawDockAndAngler() {
+  ctx.save();
+  ctx.translate(0, 502);
+  ctx.scale(1.28, 1.28);
+  ctx.translate(0, -502);
   // Dock planks + posts
   ctx.fillStyle = '#7c4a21';
   ctx.fillRect(0, 502, 330, 26);
@@ -689,6 +859,41 @@ function drawDockAndAngler() {
   ctx.stroke();
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath(); ctx.arc(ax + 60, ay - 88, 11, 0, Math.PI * 2); ctx.fill();
+  // Crate + bucket of the day's catch beside the angler
+  ctx.fillStyle = '#96602e';
+  rr(118, ay - 46, 62, 46, 5); ctx.fill();
+  ctx.strokeStyle = '#5b3413'; ctx.lineWidth = 4; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(118, ay - 24); ctx.lineTo(180, ay - 24); ctx.stroke();
+  drawFish(149, ay - 52, 74, speciesById('koi'), { angle: -0.5, wiggle: G.t * 5 });
+  ctx.fillStyle = '#0ea5e9';
+  ctx.beginPath();
+  ctx.moveTo(292, ay - 38); ctx.lineTo(338, ay - 38);
+  ctx.lineTo(330, ay); ctx.lineTo(300, ay);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#075985'; ctx.lineWidth = 4; ctx.stroke();
+  drawFish(315, ay - 44, 58, speciesById('perch'), { flip: true, angle: 0.4, wiggle: G.t * 6 });
+  // String of paper lanterns over the dock
+  ctx.strokeStyle = 'rgba(30,20,10,0.8)'; ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(58, 336);
+  ctx.quadraticCurveTo(200, 392, 344, 330);
+  ctx.stroke();
+  const lanternColors = ['#fbbf24', '#fb7185', '#38bdf8', '#4ade80', '#c084fc'];
+  for (let i = 0; i < 5; i++) {
+    const lx = 92 + i * 56;
+    const ly = 356 + Math.sin(i * 1.1) * 10 + (i === 2 ? 14 : 0);
+    const lg = ctx.createRadialGradient(lx, ly, 2, lx, ly, 44);
+    lg.addColorStop(0, lanternColors[i] + 'cc');
+    lg.addColorStop(1, lanternColors[i] + '00');
+    ctx.fillStyle = lg;
+    ctx.beginPath(); ctx.arc(lx, ly, 44, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = lanternColors[i];
+    ctx.beginPath(); ctx.ellipse(lx, ly, 15, 19, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(60,30,5,0.65)'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.ellipse(lx, ly, 15, 19, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(lx, ly - 19); ctx.lineTo(lx, ly - 30); ctx.stroke();
+  }
+  ctx.restore();
 }
 
 function drawLineTo(x, y, sag = 40) {
@@ -730,10 +935,19 @@ function drawTopBar() {
     text(`CASTS ${G.tourney.castsLeft} · SCORE ${G.tourney.score}`, 640, 100, 28, '#fde68a');
   }
   const claimable = claimableQuests(save).length;
-  addButton(852, 20, 118, 48, 'JOURNAL', () => { G.overlay = 'journal'; }, { fill: '#0ea5e9', color: '#fff', size: 21 });
-  addButton(978, 20, 118, 48, claimable ? `QUESTS ${claimable}!` : 'QUESTS', () => { G.overlay = 'quests'; }, { fill: claimable ? '#22c55e' : '#0ea5e9', color: '#fff', size: 21 });
-  addButton(1104, 20, 76, 48, 'SHOP', () => { G.overlay = 'shop'; }, { fill: '#0ea5e9', color: '#fff', size: 21 });
-  addButton(1188, 20, 66, 48, save.muted ? 'MUTE' : 'SOUND', () => { save.muted = !save.muted; persist(); }, { fill: '#334155', color: '#fff', size: 16 });
+  addButton(796, 20, 106, 48, 'JOURNAL', () => { G.overlay = 'journal'; }, { fill: '#0ea5e9', color: '#fff', size: 19 });
+  addButton(908, 20, 106, 48, claimable ? `QUESTS ${claimable}!` : 'QUESTS', () => { G.overlay = 'quests'; }, { fill: claimable ? '#22c55e' : '#0ea5e9', color: '#fff', size: 19 });
+  addButton(1020, 20, 72, 48, 'SHOP', () => { G.overlay = 'shop'; }, { fill: '#0ea5e9', color: '#fff', size: 19 });
+  addButton(1098, 20, 104, 48, 'MARKET', () => { G.overlay = 'market'; }, { fill: '#f59e0b', color: '#1c1005', size: 19 });
+  addButton(1208, 20, 58, 48, save.muted ? 'MUTE' : 'SOUND', () => { save.muted = !save.muted; persist(); }, { fill: '#334155', color: '#fff', size: 13 });
+  // Boss meter: fills as you land fish; full = the named boss bites next.
+  const boss = bossForLocation(save.location);
+  const meter = Math.min(BOSS_METER_MAX, save.bossMeter || 0);
+  rr(14, 84, 464, 46, 14); ctx.fillStyle = 'rgba(4,20,38,0.78)'; ctx.fill();
+  if (bossReady(meter)) { ctx.lineWidth = 4; ctx.strokeStyle = '#fbbf24'; ctx.stroke(); }
+  text(bossReady(meter) ? `★ ${boss.name} IS HERE!` : `BOSS ${boss.name}`, 28, 107, 21, bossReady(meter) ? '#fbbf24' : '#fde68a', 'left', 900);
+  rr(330, 96, 132, 22, 10); ctx.fillStyle = 'rgba(2,12,27,0.85)'; ctx.fill();
+  if (meter > 0) { rr(333, 99, 126 * (meter / BOSS_METER_MAX), 16, 7); ctx.fillStyle = '#f59e0b'; ctx.fill(); }
 }
 
 function drawBottomControls() {
@@ -773,24 +987,29 @@ function drawFightHud() {
   const f = G.fight;
   if (!f) return;
   const rarity = RARITIES[f.species.rarity];
-  // Fish name plate
-  rr(700, 96, 540, 74, 18); ctx.fillStyle = 'rgba(4,20,38,0.8)'; ctx.fill();
-  text(f.species.name.toUpperCase(), 970, 122, 36, rarity.color);
-  text(`${rarity.name} · ${f.kg} kg · ${Math.ceil(f.distance)} m out`, 970, 154, 24, '#e2e8f0');
-  // Tension bar — huge and readable
-  rr(230, 596, 820, 58, 18); ctx.fillStyle = 'rgba(4,20,38,0.88)'; ctx.fill();
-  const tw = 796 * Math.min(1, f.tension / 100);
-  const tgrad = ctx.createLinearGradient(242, 0, 1038, 0);
+  // Fish name plate (boss gets its title and a gold frame)
+  rr(660, 88, 590, 92, 18); ctx.fillStyle = 'rgba(4,20,38,0.85)'; ctx.fill();
+  if (f.boss) { ctx.lineWidth = 5; ctx.strokeStyle = '#fbbf24'; ctx.stroke(); }
+  if (f.boss) {
+    text(`★ BOSS · ${f.boss.name} ★`, 955, 118, 42, '#fbbf24', 'center', 900);
+    text(`${f.boss.title} · ${f.kg} kg · bounty ${f.boss.bounty}¢`, 955, 156, 25, '#fde68a');
+  } else {
+    text(f.species.name.toUpperCase(), 955, 122, 40, rarity.color);
+    text(`${rarity.name} · ${f.kg} kg · ${Math.ceil(f.distance)} m out`, 955, 156, 26, '#e2e8f0');
+  }
+  // Tension bar — huge and readable, with the number on it
+  rr(200, 588, 880, 74, 20); ctx.fillStyle = 'rgba(4,20,38,0.9)'; ctx.fill();
+  const tw = 852 * Math.min(1, f.tension / 100);
+  const tgrad = ctx.createLinearGradient(214, 0, 1066, 0);
   tgrad.addColorStop(0, '#22c55e'); tgrad.addColorStop(0.6, '#facc15'); tgrad.addColorStop(0.85, '#f97316'); tgrad.addColorStop(1, '#ef4444');
-  if (tw > 4) { rr(242, 606, tw, 38, 12); ctx.fillStyle = tgrad; ctx.fill(); }
-  // Danger zone hatch
+  if (tw > 4) { rr(214, 600, tw, 50, 14); ctx.fillStyle = tgrad; ctx.fill(); }
   ctx.fillStyle = 'rgba(239,68,68,0.35)';
-  ctx.fillRect(242 + 796 * 0.85, 606, 796 * 0.15, 38);
-  text('TENSION', 640, 570, 30, f.tension > 85 ? '#fca5a5' : '#fff');
+  ctx.fillRect(214 + 852 * 0.85, 600, 852 * 0.15, 50);
+  text(`TENSION ${Math.round(f.tension)}%`, 640, 626, 44, '#fff', 'center', 900);
   // Stamina bar
-  rr(330, 664, 620, 30, 12); ctx.fillStyle = 'rgba(4,20,38,0.85)'; ctx.fill();
-  rr(337, 670, 606 * Math.max(0, f.stamina / f.maxStamina), 18, 8); ctx.fillStyle = '#c084fc'; ctx.fill();
-  text('FISH STAMINA', 640, 679, 19, '#fff');
+  rr(300, 672, 680, 34, 12); ctx.fillStyle = 'rgba(4,20,38,0.88)'; ctx.fill();
+  rr(307, 678, 666 * Math.max(0, f.stamina / f.maxStamina), 22, 8); ctx.fillStyle = '#c084fc'; ctx.fill();
+  text(f.boss ? `${f.boss.name} STAMINA` : 'FISH STAMINA', 640, 690, 21, '#fff');
   const prompt = f.surge > 0 ? 'IT SURGES — LET GO!' : f.jump > 0 ? 'IT JUMPS — LET GO!' :
     f.tension > 85 ? 'TOO TIGHT — EASE OFF!' : f.tension < 8 ? 'TOO SLACK — REEL!' : 'HOLD TO REEL!';
   rr(330, 488, 620, 56, 18); ctx.fillStyle = 'rgba(4,20,38,0.85)'; ctx.fill();
@@ -806,15 +1025,18 @@ function drawCaughtCard() {
   rr(290, 96, 700, 500, 28);
   ctx.fillStyle = 'rgba(6,28,50,0.96)'; ctx.fill();
   ctx.lineWidth = 6; ctx.strokeStyle = rarity.color; ctx.stroke();
-  text(c.species.rarity === 4 ? 'LEGENDARY CATCH!' : 'CAUGHT!', 640, 150, 54, rarity.color);
+  text(c.boss ? `★ BOSS DOWN! ${c.boss.name} ★` : c.species.rarity === 4 ? 'LEGENDARY CATCH!' : 'CAUGHT!', 640, 148, c.boss ? 46 : 54, c.boss ? '#fbbf24' : rarity.color);
   if (c.isNew) {
-    rr(858, 188, 196, 46, 23); ctx.fillStyle = '#22c55e'; ctx.fill();
-    text('NEW SPECIES!', 956, 212, 24, '#052e12');
+    rr(838, 176, 196, 46, 23); ctx.fillStyle = '#22c55e'; ctx.fill();
+    text('NEW SPECIES!', 936, 200, 24, '#052e12');
   }
-  drawFish(640, 300, 470, c.species, { wiggle: G.t * 6 });
-  text(c.species.name, 640, 442, 48, '#fff');
-  text(`${rarity.name} · ${c.kg} kg${c.perfect ? ' · PERFECT HOOK' : ''}`, 640, 492, 30, rarity.color);
-  text(`+${c.coins} coins${c.points ? ` · +${c.points} pts` : ''}`, 640, 534, 34, '#fde68a');
+  drawFish(620, 290, 440, c.species, { wiggle: G.t * 6 });
+  splashCrown(620, 408, 0.85);
+  text(c.boss ? `${c.boss.name} — ${c.boss.title}` : c.species.name, 640, 442, c.boss ? 38 : 44, '#fff');
+  text(`${rarity.name} · ${c.kg} kg${c.perfect ? ' · PERFECT HOOK' : ''}`, 640, 490, 30, rarity.color);
+  text(`+${c.coins} coins${c.bounty ? ` · +${c.bounty} boss bounty` : ''}${c.points ? ` · +${c.points} pts` : ''}`, 640, 530, 33, '#fde68a');
+  text(c.kept ? `Swims in your livewell — market value today ${c.marketValue} coins (A)`
+    : 'Livewell full — released back to the water', 640, 568, 24, '#bae6fd');
   addButton(490, 614, 300, 68, 'KEEP FISHING', dismissCaught, { fill: '#22c55e', color: '#052e12', size: 30 });
 }
 
@@ -933,6 +1155,39 @@ function drawShop() {
   });
 }
 
+function drawMarket() {
+  const value = aquariumValue(save);
+  const hot = hottestCatch(save);
+  panel(150, 44, 980, 648, 'FISH MARKET & AQUARIUM');
+  text(`Livewell ${save.livewell.length}/${LIVEWELL_CAP} · aquarium value ${value} coins`, 640, 112, 30, '#fde68a');
+  if (hot) {
+    text(`Today's hottest: ${speciesById(hot.entry.speciesId).name} at ${hot.mult.toFixed(2)}x market price!`, 640, 148, 25, '#fca5a5');
+  }
+  if (!save.livewell.length) {
+    text('Your livewell is empty — land a fish and it swims in here.', 640, 300, 30, '#bae6fd');
+    text('Prices swing daily. Sell high, or keep trophies on display.', 640, 348, 26, '#e2e8f0');
+  }
+  save.livewell.slice(0, 8).forEach((e, i) => {
+    const s = speciesById(e.speciesId);
+    const y = 176 + i * 52;
+    rr(196, y, 888, 46, 13);
+    ctx.fillStyle = 'rgba(14,60,96,0.92)'; ctx.fill();
+    drawFish(262, y + 23, 92, s, { wiggle: G.t * 6 + i });
+    text(s.name, 330, y + 23, 25, '#fff', 'left');
+    text(`${RARITIES[s.rarity].name} · ${e.kg} kg`, 640, y + 23, 23, RARITIES[s.rarity].color);
+    text(`${dailyPriceMult(e.speciesId).toFixed(2)}x`, 872, y + 23, 24, '#fca5a5');
+    text(`${marketPrice(e)} coins`, 1052, y + 23, 26, '#fde68a', 'right');
+  });
+  if (save.livewell.length > 8) {
+    text(`…and ${save.livewell.length - 8} more swimming below`, 640, 176 + 8 * 52 + 8, 23, '#bae6fd');
+  }
+  addButton(430, 612, 420, 64, save.livewell.length ? `SELL ALL — ${value} COINS` : 'NOTHING TO SELL', () => {
+    const { coins, count } = sellLivewell(save);
+    persist(); sfx.coin();
+    say(`Sold ${count} fish at the market for ${coins} coins!`, 3.5);
+  }, { fill: '#22c55e', color: '#052e12', size: 29, disabled: !save.livewell.length });
+}
+
 function drawHelp() {
   panel(240, 70, 800, 580, 'HOW TO PLAY');
   const lines = [
@@ -945,12 +1200,16 @@ function drawHelp() {
     ['4 · COLLECT', '24 species, 5 rarities. Fill the journal (J).'],
     ['5 · GROW', 'Coins buy baits, rods, lines, new locations.'],
     ['', 'Quests (Q) pay big. Shop (S). Pause (P). Mute (M).'],
+    ['6 · MARKET', 'Landed fish swim in your livewell. Prices swing'],
+    ['', 'daily — sell high at the Market (A).'],
+    ['7 · BOSS', 'Landing fish fills the boss meter. Full meter ='],
+    ['', 'the named legendary boss bites next. Bounty!'],
     ['DAILY', 'Tournament: same seed for everyone, 10 casts,'],
     ['', 'score = rarity points + weight. Dawn, rain and'],
     ['', 'storms wake the rare ones…'],
   ];
   lines.forEach(([head, body], i) => {
-    const y = 150 + i * 40;
+    const y = 138 + i * 36;
     if (head) text(head, 300, y, 26, '#fde047', 'left');
     text(body, 480, y, 25, '#e2e8f0', 'left', 600);
   });
@@ -958,21 +1217,37 @@ function drawHelp() {
 
 function drawMenu() {
   drawScene();
-  // Giant leaping koi — the hero shot.
+  // Giant leaping koi — the hero shot, with a crown of spray.
   const leap = Math.sin(G.t * 1.4) * 14;
-  drawFish(945, 300 + leap, 545, speciesById('koi'), { flip: true, angle: -0.32, wiggle: G.t * 7 });
-  burstlessSplash(760, 512);
-  burstlessSplash(1060, 512);
-  text('LANTERN TIDE', 400, 168, 104, '#fff', 'center', 900);
-  text('Cast, fight and collect 24 species across', 400, 248, 34, '#fde68a');
-  text('dawn, storm and moonlit waters', 400, 290, 34, '#fde68a');
-  addButton(190, 348, 420, 84, 'FREE FISHING', () => startPlay('free'), { fill: '#22c55e', color: '#052e12', size: 40 });
-  addButton(190, 450, 420, 84, 'DAILY TOURNAMENT', () => startPlay('tournament'),
-    { fill: '#f59e0b', color: '#1c1005', size: 34, sub: save.tournamentBest ? `your best: ${save.tournamentBest} pts` : '10 casts · seeded for everyone' });
-  addButton(190, 552, 200, 68, 'JOURNAL', () => { G.overlay = 'journal'; }, { fill: '#0ea5e9', color: '#fff', size: 28 });
-  addButton(410, 552, 200, 68, 'HOW TO PLAY', () => { G.overlay = 'help'; }, { fill: '#0ea5e9', color: '#fff', size: 26 });
+  splashCrown(920, 524, 1.4);
+  drawFish(955, 300 + leap, 520, speciesById('koi'), { flip: true, angle: -0.34, wiggle: G.t * 7 });
+  text('LANTERN TIDE', 400, 136, 90, '#fff', 'center', 900);
+  text('Cast, fight and collect 24 species across', 392, 214, 34, '#fde68a');
+  text('dawn, storm and moonlit waters', 392, 256, 34, '#fde68a');
+  addButton(172, 312, 440, 88, 'FREE FISHING', () => startPlay('free'), { fill: '#22c55e', color: '#052e12', size: 42 });
+  addButton(172, 416, 440, 88, 'DAILY TOURNAMENT', () => startPlay('tournament'),
+    { fill: '#f59e0b', color: '#1c1005', size: 35, sub: save.tournamentBest ? `your best: ${save.tournamentBest} pts` : '10 casts · seeded for everyone' });
+  addButton(172, 520, 212, 66, 'JOURNAL', () => { G.overlay = 'journal'; }, { fill: '#0ea5e9', color: '#fff', size: 28 });
+  addButton(400, 520, 212, 66, 'MARKET', () => { G.overlay = 'market'; }, { fill: '#f59e0b', color: '#1c1005', size: 28 });
+  // Bottom stat panels: collection, quests, aquarium, boss — big and proud.
   const found = Object.keys(save.journal).length;
-  text(`${found}/24 species · ${save.stats.caught} caught · ${save.coins} coins`, 400, 662, 26, '#e0f2fe');
+  const boss = bossForLocation(save.location);
+  const panels = [
+    { title: 'COLLECTION', big: `${found} / 24`, sub: 'species discovered', frac: found / 24, color: '#38bdf8' },
+    { title: 'QUESTS', big: `${save.questsDone.length} / 9`, sub: `${save.stats.caught} fish caught`, frac: save.questsDone.length / 9, color: '#4ade80' },
+    { title: 'AQUARIUM', big: `${aquariumValue(save)}¢`, sub: `${save.livewell.length} in livewell`, frac: save.livewell.length / LIVEWELL_CAP, color: '#fbbf24' },
+    { title: `BOSS ${boss.name}`, big: bossReady(save.bossMeter || 0) ? 'READY!' : `${Math.floor(save.bossMeter || 0)}%`, sub: boss.title, frac: (save.bossMeter || 0) / BOSS_METER_MAX, color: '#fb7185' },
+  ];
+  panels.forEach((p, i) => {
+    const x = 36 + i * 310, y = 606;
+    rr(x, y, 294, 100, 18);
+    ctx.fillStyle = 'rgba(4,20,38,0.86)'; ctx.fill();
+    ctx.lineWidth = 4; ctx.strokeStyle = p.color; ctx.stroke();
+    text(p.title, x + 147, y + 24, 22, p.color, 'center', 900);
+    text(p.big, x + 147, y + 56, 40, '#fff', 'center', 900);
+    rr(x + 22, y + 80, 250, 12, 6); ctx.fillStyle = 'rgba(2,12,27,0.85)'; ctx.fill();
+    if (p.frac > 0) { rr(x + 24, y + 82, 246 * Math.min(1, p.frac), 8, 4); ctx.fillStyle = p.color; ctx.fill(); }
+  });
 }
 function burstlessSplash(x, y) {
   ctx.strokeStyle = 'rgba(255,255,255,0.8)';
@@ -980,6 +1255,28 @@ function burstlessSplash(x, y) {
   for (let i = 0; i < 3; i++) {
     ctx.beginPath();
     ctx.ellipse(x, y + i * 10, 46 + i * 34, 11 + i * 4, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+// Crown splash: droplets arcing up where a big fish breaks the surface.
+function splashCrown(x, y, scale = 1, t = G.t) {
+  ctx.fillStyle = 'rgba(224,242,254,0.95)';
+  const dropRng = makeRng(77);
+  for (let i = 0; i < 42; i++) {
+    const a = Math.PI * (0.08 + dropRng() * 0.84);
+    const dist = (30 + dropRng() * 150) * scale;
+    const wob = Math.sin(t * 9 + i * 2.3) * 7;
+    const dx = x + Math.cos(a) * dist * 1.25;
+    const dy = y - Math.sin(a) * dist + wob;
+    ctx.beginPath();
+    ctx.arc(dx, dy, (3 + dropRng() * 7) * scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 6 * scale;
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.ellipse(x, y + 6 + i * 13, (70 + i * 52) * scale, (14 + i * 5) * scale, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
 }
@@ -1002,15 +1299,14 @@ function drawPlay() {
   }
   if (G.state === 'fight' && G.fight) {
     const f = G.fight;
-    const fx = 420 + Math.min(1, f.distance / 70) * 560;
+    const fx = 540 + Math.min(1, f.distance / 70) * 430;
     G.fightX = fx;
     const jumpLift = f.jump > 0 ? Math.sin((0.9 - f.jump) / 0.9 * Math.PI) * 150 : 0;
-    const fy = 486 - jumpLift + Math.sin(G.t * 5) * 8;
+    const fy = 472 - jumpLift + Math.sin(G.t * 5) * 8;
     // Giant fish close-up: size scales with species strength/weight.
-    const size = 330 + f.species.strength * 34 + Math.min(120, f.kg * 2);
-    drawFish(fx, fy, size, f.species, { angle: f.jump > 0 ? -0.45 : Math.sin(G.t * 3) * 0.08, wiggle: G.t * 11 });
-    burstlessSplash(fx - size * 0.3, 516);
-    burstlessSplash(fx + size * 0.25, 516);
+    const size = Math.min(650, (360 + f.species.strength * 30 + Math.min(110, f.kg * 2)) * (f.boss ? 1.15 : 1));
+    splashCrown(fx, 522, f.boss ? 1.5 : 1.15);
+    drawFish(fx, fy, size, f.species, { angle: f.jump > 0 ? -0.5 : Math.sin(G.t * 3) * 0.08, wiggle: G.t * 11 });
     drawLineTo(fx - size * 0.48, fy - 10, 6);
     drawFightHud();
   }
@@ -1055,6 +1351,7 @@ function render() {
   if (G.overlay === 'journal') drawJournal();
   else if (G.overlay === 'quests') drawQuests();
   else if (G.overlay === 'shop') drawShop();
+  else if (G.overlay === 'market') drawMarket();
   else if (G.overlay === 'help') drawHelp();
   // Particles on top
   for (const p of G.particles) {
@@ -1070,28 +1367,44 @@ function render() {
 function stageShot(name) {
   G.t = 12.5;
   save = { ...freshSave(), coins: 1280, rod: 2, line: 2, location: 0, unlocked: [true, true, false] };
+  const missing = new Set(['leviathan', 'kraken', 'aurora', 'sword', 'angler', 'dragon']);
+  for (const s of SPECIES) {
+    if (!missing.has(s.id)) save.journal[s.id] = { count: 3, bestKg: Math.round(s.kg[1] * 0.72 * 10) / 10 };
+  }
+  save.stats.caught = 214;
+  save.questsDone = ['q1', 'q2', 'q3', 'q4', 'q6', 'q7'];
+  save.livewell = [
+    { speciesId: 'koi', kg: 4.1 }, { speciesId: 'tuna', kg: 12.4 },
+    { speciesId: 'phoenix', kg: 6.8 }, { speciesId: 'ray', kg: 9.2 },
+    { speciesId: 'bass', kg: 5.1 }, { speciesId: 'lionfish', kg: 2.1 },
+  ];
   if (name === 'menu') {
     G.screen = 'menu'; G.phaseIdx = 0; G.weather = 'calm';
-    save.journal = { koi: { count: 3, bestKg: 4.1 }, perch: { count: 9, bestKg: 1.7 } };
-    save.stats.caught = 37; save.tournamentBest = 640;
+    save.tournamentBest = 640;
+    save.bossMeter = 72;
   } else if (name === 'fight') {
+    // Cover: the reef boss leaping through spray at dusk, tension pinned.
     G.screen = 'play'; G.phaseIdx = 2; G.weather = 'rain';
-    const species = speciesById('dragon');
-    G.fight = startFight(species, 7.8, 46, true);
-    G.fight.tension = 74; G.fight.stamina = G.fight.maxStamina * 0.46;
-    G.fight.distance = 34; G.fight.surge = 0.8;
+    save.location = 1; save.unlocked = [true, true, false];
+    save.bossMeter = BOSS_METER_MAX;
+    const boss = bossForLocation(1);
+    G.fight = startFight(bossSpecies(boss), 96.4, 52, true);
+    applyBossToFight(G.fight, boss);
+    G.fight.tension = 78; G.fight.stamina = G.fight.maxStamina * 0.58;
+    G.fight.distance = 26; G.fight.jump = 0.45;
     G.state = 'fight';
-    save.location = 1;
   } else if (name === 'journal') {
     G.screen = 'play'; G.phaseIdx = 1; G.weather = 'calm'; G.overlay = 'journal';
-    const missing = new Set(['leviathan', 'kraken', 'aurora', 'sword', 'angler']);
-    for (const s of SPECIES) {
-      if (!missing.has(s.id)) save.journal[s.id] = { count: 2, bestKg: Math.round(s.kg[1] * 0.72 * 10) / 10 };
-    }
-  } else if (name === 'storm') {
+  } else if (name === 'boss') {
     G.screen = 'play'; G.phaseIdx = 3; G.weather = 'storm';
     save.location = 2; save.unlocked = [true, true, true];
-    G.caught = { species: speciesById('leviathan'), kg: 142.5, coins: 25830, isNew: true, perfect: true, points: 0 };
+    save.bossesCaught = 2;
+    const boss = bossForLocation(2);
+    G.caught = {
+      species: bossSpecies(boss), kg: 142.5, coins: 25830, isNew: true,
+      perfect: true, points: 0, boss, bounty: bossBounty(boss, true),
+      kept: true, marketValue: marketPrice({ speciesId: 'leviathan', kg: 142.5 }),
+    };
     G.state = 'caught';
   }
 }

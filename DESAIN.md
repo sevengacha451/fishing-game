@@ -46,3 +46,14 @@ screenshots.
 - fight: mid-fight vs a huge epic fish, tension bar + stamina + prompts.
 - journal: 24-species grid, mostly filled, rarity colors, best weights.
 - storm: night storm, legendary catch card, lightning, rain.
+
+## v2 (14 Des, sesudah round 2 peringkat 8.696/10.817)
+- Diagnosa: visual flat, nama generik, menu "2/24" tipis, nelayan kecil.
+- Screenshot-first: ikan gradasi + sisik + sheen, parallax (puncak salju,
+  ridge pinus, perahu layar, mercusuar ber-beam), refleksi lentera, splash
+  crown, nelayan/dock 1.28x + crate/bucket/string lanterns, HUD tension
+  raksasa dengan angka %.
+- Sistem baru: boss legendary per lokasi (boss.js, meter -> boss bite,
+  bounty) + livewell/market/aquarium harga harian seeded (market.js).
+- Menu: panel Collection 18/24, Quests, Aquarium, Boss. Cover = fight boss
+  melompat; urutan shot fight/menu/journal/boss.

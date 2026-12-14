@@ -4,8 +4,8 @@
 [![rank](https://make.fun/badge/best-fishing-game-20261213-1200/sevengacha451/fishing-game/rank.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
 [![reward](https://make.fun/badge/best-fishing-game-20261213-1200/sevengacha451/fishing-game/reward.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
 
-**Lantern Tide — cast, fight and collect 24 species across dawn, storm and
-moonlit waters, with quests and upgrades.**
+**Lantern Tide v2 — boss legendary fish, a livewell market with daily
+prices, and screenshot-first art over dawn, storm and moonlit waters.**
 
 A complete fishing game in one canvas: lock your cast power and angle to
 reach shallows, reef or deep water; pick from 5 baits that shift the odds;
@@ -23,6 +23,16 @@ jumps, don't pin the line red and don't let it go slack.
   quests/contracts with claimable rewards
 - **Daily Tournament**: 10 casts on a date-seeded RNG — same fish for
   everyone — scored on rarity points + weight, best score saved
+- **Boss legendary fish** (v2): landing fish fills the boss meter; full
+  meter and the location's named boss bites next — EMBERJAW at the dock,
+  AURORA MAW on the reef, OLD LANTERN in the trench — deeper stamina,
+  meaner surges, big coin bounty (`game/src/boss.js`)
+- **Livewell, market & aquarium** (v2): landed fish swim in your livewell;
+  market prices swing daily per species (seeded) — sell high from the
+  Market overlay (A), or keep trophies on display (`game/src/market.js`)
+- **Screenshot-first art** (v2): gradient scaled hero fish, parallax snow
+  peaks / pine ridge / sailboat / lighthouse, lantern reflections, crown
+  splashes, giant tension HUD
 - **Free play** with localStorage save (coins, upgrades, journal, quests)
 - Pause, help overlay, generated WebAudio (splash, reel clicks, catch
   jingles), mutable; keyboard + mouse + touch; fully offline, no assets

@@ -256,6 +256,7 @@ export function freshSave() {
     bait: 'worm', journal: {}, questsDone: [], muted: false,
     stats: { caught: 0, totalKg: 0, rarePlus: 0, perfect: 0, stormCaught: 0, legendary: 0 },
     tournamentBest: 0, tournamentDay: '',
+    livewell: [], bossMeter: 0, bossesCaught: 0,
   };
 }
 export function statValue(save, stat) {

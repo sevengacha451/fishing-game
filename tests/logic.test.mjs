@@ -7,6 +7,14 @@ import {
   startFight, stepFight, freshSave, questProgress, claimableQuests, recordCatch,
   speciesById,
 } from '../game/src/logic.js';
+import {
+  BOSS_METER_MAX, BOSSES, bossForLocation, bossMeterGain, bossReady,
+  rollBoss, applyBossToFight, bossSpecies, bossBounty,
+} from '../game/src/boss.js';
+import {
+  LIVEWELL_CAP, dailyPriceMult, marketPrice, addToLivewell,
+  aquariumValue, sellLivewell, hottestCatch,
+} from '../game/src/market.js';
 
 let passed = 0;
 function check(name, fn) {
@@ -212,6 +220,57 @@ check('tournament seed gives everyone the same species sequence', () => {
       pickSpecies({ zone: 'reef', location: 0, bait: 'worm', phase: 'dawn', weather: 'calm' }, r).id).join(',');
   };
   assert.equal(run(), run());
+});
+
+check('boss meter fills faster on rare fish and full meter forces the boss', () => {
+  assert.ok(bossMeterGain(speciesById('leviathan')) > bossMeterGain(speciesById('minnow')));
+  assert.equal(bossReady(BOSS_METER_MAX), true);
+  assert.equal(bossReady(BOSS_METER_MAX - 1), false);
+  const ctx = { zone: 'deep', location: 2, bait: 'worm', phase: 'night', weather: 'calm' };
+  assert.equal(rollBoss(ctx, BOSS_METER_MAX, makeRng(1)).name, 'OLD LANTERN');
+  assert.equal(rollBoss(ctx, 0, makeRng(1)), null);
+  for (const boss of BOSSES) assert.ok(bossSpecies(boss).rarity >= 3);
+  assert.equal(bossForLocation(1).name, 'AURORA MAW');
+});
+
+check('boss fight has deeper stamina and pays a bounty', () => {
+  const boss = bossForLocation(0);
+  const fight = applyBossToFight(startFight(bossSpecies(boss), 6, 30), boss);
+  assert.equal(fight.boss, boss);
+  assert.ok(fight.maxStamina > 150);
+  assert.equal(bossBounty(boss, true), Math.round(boss.bounty * 1.5));
+});
+
+check('livewell keeps fish, releases the smallest when full', () => {
+  const save = freshSave();
+  for (let i = 0; i < LIVEWELL_CAP; i++) addToLivewell(save, speciesById('perch'), 1 + i * 0.1);
+  assert.equal(save.livewell.length, LIVEWELL_CAP);
+  const big = addToLivewell(save, speciesById('tuna'), 14);
+  assert.equal(big.kept, true);
+  assert.equal(big.released.kg, 1);
+  const small = addToLivewell(save, speciesById('minnow'), 0.2);
+  assert.equal(small.kept, false);
+  assert.equal(save.livewell.length, LIVEWELL_CAP);
+});
+
+check('market prices swing daily and selling pays out', () => {
+  const seed = dailySeed(new Date(2026, 11, 14));
+  const mult = dailyPriceMult('koi', seed);
+  assert.ok(mult >= 0.6 && mult <= 2.4);
+  assert.equal(dailyPriceMult('koi', seed), mult);
+  const save = freshSave();
+  addToLivewell(save, speciesById('koi'), 4);
+  addToLivewell(save, speciesById('tuna'), 12);
+  const value = aquariumValue(save, seed);
+  assert.ok(value > 0);
+  assert.ok(hottestCatch(save, seed).mult >= 0.6);
+  const coinsBefore = save.coins;
+  const { coins, count } = sellLivewell(save, seed);
+  assert.equal(count, 2);
+  assert.equal(coins, value);
+  assert.equal(save.coins, coinsBefore + coins);
+  assert.equal(save.livewell.length, 0);
+  assert.equal(marketPrice({ speciesId: 'koi', kg: 4 }, seed) > 0, true);
 });
 
 console.log(`\n${passed} tests passed`);
